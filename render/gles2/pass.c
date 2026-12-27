@@ -61,11 +61,21 @@ static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 	// memory on a little-endian machine, while glReadPixels gave us R,G,B,A.
 	bool swap_rb = shm->format == 0x34325241 /* AR24 */ || shm->format == 0x34325258 /* XR24 */ ||
 		shm->format == 0x34324241 /* AB24 */ || shm->format == 0x34324258 /* XB24 */;
-	if (swap_rb) {
+	bool force_alpha = shm->format == 0x34325241 /* AR24 */ || shm->format == 0x34324241 /* AB24 */;
+	if (swap_rb || force_alpha) {
 		for (size_t i = 0; i < (size_t)width * 4 * (size_t)height; i += 4) {
-			uint8_t r = pixels[i];
-			pixels[i] = pixels[i + 2];
-			pixels[i + 2] = r;
+			if (swap_rb) {
+				uint8_t r = pixels[i];
+				pixels[i] = pixels[i + 2];
+				pixels[i + 2] = r;
+			}
+			// An alpha format decides visibility, not just colour: a frame whose
+			// alpha byte is zero is fully transparent, and the parent composites
+			// nothing, which looks exactly like a black screen while every colour
+			// byte is right. Output here is opaque, so the byte is forced.
+			if (force_alpha) {
+				pixels[i + 3] = 0xff;
+			}
 		}
 	}
 	uint8_t *dst = (uint8_t *)map + shm->offset;
@@ -99,8 +109,9 @@ static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 				first[0], first[1], first[2], first[3],
 				mid[0], mid[1], mid[2], mid[3], last[0], last[1], last[2], last[3]);
 		} else {
-			wlr_log(WLR_INFO, "shm frame: fmt %s %dx%d stride %d first %02x %02x %02x %02x",
-				fmt_name, width, height, shm->stride, first[0], first[1], first[2], first[3]);
+			wlr_log(WLR_INFO, "shm frame: fmt %s %dx%d stride %d first %02x %02x %02x %02x%s",
+				fmt_name, width, height, shm->stride, first[0], first[1], first[2], first[3],
+				force_alpha ? " (alpha forced opaque)" : "");
 		}
 	}
 
