@@ -109,6 +109,11 @@ struct wlr_gles2_buffer {
 	GLuint fbo;
 	GLuint tex;
 
+	// Set when this buffer is drawn into through an FBO and read back into
+	// shared memory instead of being imported as a dma-buf (WLR_RENDERER_SHM).
+	bool shm_backed;
+	struct wlr_shm_attributes shm;
+
 	struct wlr_addon addon;
 };
 

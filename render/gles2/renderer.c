@@ -78,6 +78,29 @@ static void handle_buffer_destroy(struct wlr_addon *addon) {
 	destroy_buffer(buffer);
 }
 
+/*
+ * Output through shared memory.
+ *
+ * A compositor on a machine with no DRM render node, drawing through a driver
+ * that cannot provide dma-bufs (a VirGL server reached over a socket, for one),
+ * has no EGL_EXT_image_dma_buf_import and no way to get one. wlroots' GLES2
+ * renderer otherwise insists on it, because its render targets are dma-bufs.
+ *
+ * With WLR_RENDERER_SHM set, render targets are shared-memory buffers instead:
+ * the renderer draws into a texture-backed FBO and reads the result back into
+ * the buffer's mapping. The buffer capabilities say so, so the rest of wlroots
+ * offers this renderer only shared-memory buffers. Off by default; unset, every
+ * path here is exactly as upstream.
+ */
+static bool shm_output_mode(void) {
+	static int enabled = -1;
+	if (enabled < 0) {
+		const char *value = getenv("WLR_RENDERER_SHM");
+		enabled = value != NULL && value[0] != '\0' && strcmp(value, "0") != 0;
+	}
+	return enabled == 1;
+}
+
 static const struct wlr_addon_interface buffer_addon_impl = {
 	.name = "wlr_gles2_buffer",
 	.destroy = handle_buffer_destroy,
@@ -94,6 +117,32 @@ GLuint gles2_buffer_get_fbo(struct wlr_gles2_buffer *buffer) {
 	}
 
 	push_gles2_debug(buffer->renderer);
+
+	if (buffer->shm_backed) {
+		// A texture of our own, because there is no EGLImage to attach: the
+		// pixels live in the client's shared memory and are read back at the end
+		// of the pass.
+		if (!buffer->tex) {
+			glGenTextures(1, &buffer->tex);
+			glBindTexture(GL_TEXTURE_2D, buffer->tex);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, buffer->buffer->width,
+				buffer->buffer->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			glBindTexture(GL_TEXTURE_2D, 0);
+		}
+		glGenFramebuffers(1, &buffer->fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, buffer->fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+			GL_TEXTURE_2D, buffer->tex, 0);
+		GLenum shm_fb_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		if (shm_fb_status != GL_FRAMEBUFFER_COMPLETE) {
+			wlr_log(WLR_ERROR, "Failed to create FBO for a shared-memory buffer");
+			glDeleteFramebuffers(1, &buffer->fbo);
+			buffer->fbo = 0;
+		}
+		pop_gles2_debug(buffer->renderer);
+		return buffer->fbo;
+	}
 
 	if (!buffer->rbo) {
 		glGenRenderbuffers(1, &buffer->rbo);
@@ -140,13 +189,21 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
 
 	struct wlr_dmabuf_attributes dmabuf = {0};
 	if (!wlr_buffer_get_dmabuf(wlr_buffer, &dmabuf)) {
-		goto error_buffer;
-	}
+		// Not a dma-buf: in shared-memory output mode this is the normal case,
+		// and the pass draws into a texture of its own instead.
+		struct wlr_shm_attributes shm = {0};
+		if (!shm_output_mode() || !wlr_buffer_get_shm(wlr_buffer, &shm)) {
+			goto error_buffer;
+		}
+		buffer->shm_backed = true;
+		buffer->shm = shm;
+	} else {
 
 	buffer->image = wlr_egl_create_image_from_dmabuf(renderer->egl,
 		&dmabuf, &buffer->external_only);
 	if (buffer->image == EGL_NO_IMAGE_KHR) {
 		goto error_buffer;
+	}
 	}
 
 	wlr_addon_init(&buffer->addon, &wlr_buffer->addons, renderer,
@@ -179,6 +236,11 @@ static const struct wlr_drm_format_set *gles2_get_texture_formats(
 static const struct wlr_drm_format_set *gles2_get_render_formats(
 		struct wlr_renderer *wlr_renderer) {
 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
+	if (shm_output_mode()) {
+		// Render targets are shared memory in this mode, so the formats offered
+		// are the ones a shared-memory texture can carry.
+		return &renderer->shm_texture_formats;
+	}
 	return wlr_egl_get_dmabuf_render_formats(renderer->egl);
 }
 
@@ -525,7 +587,9 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	if (renderer == NULL) {
 		return NULL;
 	}
-	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl, WLR_BUFFER_CAP_DMABUF);
+	wlr_renderer_init(&renderer->wlr_renderer, &renderer_impl,
+		shm_output_mode() ? (WLR_BUFFER_CAP_SHM | WLR_BUFFER_CAP_DATA_PTR)
+			: WLR_BUFFER_CAP_DMABUF);
 	renderer->wlr_renderer.features.output_color_transform = false;
 
 	wl_list_init(&renderer->buffers);
@@ -541,10 +605,13 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
 	wlr_log(WLR_INFO, "GL renderer: %s", glGetString(GL_RENDERER));
 	wlr_log(WLR_INFO, "Supported GLES2 extensions: %s", exts_str);
 
-	if (!renderer->egl->exts.EXT_image_dma_buf_import) {
+	if (!renderer->egl->exts.EXT_image_dma_buf_import && !shm_output_mode()) {
 		wlr_log(WLR_ERROR, "EGL_EXT_image_dma_buf_import not supported");
 		free(renderer);
 		return NULL;
+	} else if (!renderer->egl->exts.EXT_image_dma_buf_import) {
+		wlr_log(WLR_INFO, "EGL_EXT_image_dma_buf_import is missing: "
+			"WLR_RENDERER_SHM is set, so output goes through shared memory");
 	}
 	if (!check_gl_ext(exts_str, "GL_EXT_texture_format_BGRA8888")) {
 		wlr_log(WLR_ERROR, "BGRA8888 format not supported by GLES2");

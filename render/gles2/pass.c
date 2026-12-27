@@ -1,4 +1,6 @@
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <assert.h>
 #include <pixman.h>
 #include <time.h>
@@ -17,6 +19,44 @@ static struct wlr_gles2_render_pass *get_render_pass(struct wlr_render_pass *wlr
 	assert(wlr_pass->impl == &render_pass_impl);
 	struct wlr_gles2_render_pass *pass = wl_container_of(wlr_pass, pass, base);
 	return pass;
+}
+
+/*
+ * Reads a frame that was drawn into a texture-backed FBO back into the shared
+ * memory the buffer points at. The projection matrix flips the image for output,
+ * so row 0 here is the top row of the buffer and the rows copy straight across.
+ * This is a full readback per frame and it does wait for the GPU; with a driver
+ * that renders on another machine there is a round trip here that a dma-buf
+ * would not need. Correct first, faster later.
+ */
+static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
+	const struct wlr_shm_attributes *shm = &buffer->shm;
+	int width = shm->width, height = shm->height;
+	if (width <= 0 || height <= 0 || shm->stride < width * 4) {
+		wlr_log(WLR_ERROR, "Shared-memory buffer has no usable size");
+		return false;
+	}
+	size_t size = (size_t)shm->stride * (size_t)height;
+	void *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, shm->fd, 0);
+	if (map == MAP_FAILED) {
+		wlr_log_errno(WLR_ERROR, "Failed to map the shared-memory buffer");
+		return false;
+	}
+	uint8_t *pixels = malloc((size_t)width * 4 * (size_t)height);
+	if (pixels == NULL) {
+		munmap(map, size);
+		return false;
+	}
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	uint8_t *dst = (uint8_t *)map + shm->offset;
+	for (int y = 0; y < height; y++) {
+		memcpy(dst + (size_t)y * shm->stride,
+			pixels + (size_t)y * (size_t)width * 4, (size_t)width * 4);
+	}
+	free(pixels);
+	munmap(map, size);
+	return true;
 }
 
 static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
@@ -58,6 +98,10 @@ static bool render_pass_submit(struct wlr_render_pass *wlr_pass) {
 		}
 	} else {
 		glFlush();
+	}
+
+	if (pass->buffer->shm_backed && !gles2_shm_read_back(pass->buffer)) {
+		goto out;
 	}
 
 	ok = true;
