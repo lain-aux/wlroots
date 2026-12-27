@@ -325,6 +325,18 @@ static struct wlr_render_pass *gles2_begin_buffer_pass(struct wlr_renderer *wlr_
 		return NULL;
 	}
 
+	// Once per session: whether the compositor's passes are on shared-memory buffers
+	// at all. Without this line a missing readback report cannot be told apart from a
+	// pass that never had a shared-memory buffer to read.
+	static bool said_backing;
+	if (!said_backing) {
+		said_backing = true;
+		wlr_log(WLR_INFO, "render pass buffer: %s (%dx%d)", buffer->shm_backed
+			? "shared memory, read back at submit"
+			: "not shared memory, so there is nothing to read back",
+			wlr_buffer->width, wlr_buffer->height);
+	}
+
 	struct wlr_gles2_render_pass *pass = begin_gles2_buffer_pass(buffer,
 		&prev_ctx, timer, options->signal_timeline, options->signal_point);
 	if (!pass) {

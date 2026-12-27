@@ -74,12 +74,12 @@ static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 			pixels + (size_t)y * (size_t)width * 4, (size_t)width * 4);
 	}
 
-	// One line per session, and only when asked for: the three pixels that say
+	// One line per session, unconditionally: the three pixels that say
 	// whether the frame is in the buffer at all. The first is the top-left corner,
 	// the middle is the centre, the last is the bottom-right of the image. If the
 	// first is all zero the other two are printed as well, which separates "nothing
 	// was drawn" from "the start of the buffer was not written".
-	if (!shm_reported && getenv("WLR_RENDERER_SHM_DEBUG") != NULL) {
+	if (!shm_reported) {
 		shm_reported = true;
 		const char *fmt_name = "other";
 		switch (shm->format) {
