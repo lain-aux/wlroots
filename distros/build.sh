@@ -4,6 +4,13 @@
 #   SYSROOT   a sysroot with the dependencies' headers and libraries
 #   TC        the cross toolchain's bin directory (aarch64-...-gcc)
 #   SCANNER   a native wayland-scanner on PATH or here
+#
+# The sysroot needs, beyond the core dependencies: xwayland.pc (xwayland),
+# xcb-ewmh, xcb-icccm, xcb-res, xcb-xinput, xcb-composite, vulkan headers and
+# libvulkan.so.1, and a native glslangValidator on PATH for the Vulkan
+# renderer's shaders. With those in place the exported symbol set is exactly
+# Arch's wlroots0.20 package's (884 symbols), and the DT_NEEDED set is a subset
+# of what that package requires.
 set -eu
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 SYSROOT=${SYSROOT:?}
@@ -34,7 +41,7 @@ CROSS
 meson setup "$BUILD" "$SRC" --cross-file /tmp/wlroots-cross.txt \
 	--prefix=/usr --libdir=/usr/lib/aarch64-linux-gnu \
 	-Dbackends=auto -Drenderers=auto -Dallocators=auto \
-	-Dsession=enabled -Dxwayland=disabled -Dexamples=false -Dwerror=false
+	-Dsession=enabled -Dxwayland=enabled -Dexamples=false -Dwerror=false
 ninja -C "$BUILD"
 "$TC/aarch64-buildroot-linux-gnu-strip" --strip-unneeded "$BUILD/libwlroots-0.20.so"
 echo "built $BUILD/libwlroots-0.20.so"

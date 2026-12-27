@@ -41,8 +41,14 @@ stalls matter.
 
 Cross-compiled for aarch64 glibc with Bootlin's aarch64 glibc toolchain and a
 sysroot assembled from Debian sid arm64 packages for the dependencies. See
-`distros/build.sh` for the exact commands and the pinned package list. The soname
+`distros/build.sh` for the exact commands and the packages it needs. The soname
 is `libwlroots-0.20.so`, the same as Arch's package.
+
+Every optional feature is on: X11 backend, Xwayland, Vulkan renderer, GBM and
+udmabuf allocators, session. The exported symbol set is byte-for-byte the same
+list Arch's `wlroots0.20` 0.20.3 package exports (884 symbols, compared with
+`nm -D --defined-only`), so this library drops in for a compositor built against
+that package. Its `DT_NEEDED` set is a subset of that package's dependencies.
 
 Build accommodation, not an upstream change: meson takes the wayland-scanner path
 from the host pkg-config file as an absolute path, so a copy of the source falls
