@@ -14,6 +14,7 @@
 #define MAX_QUADS 86 // 4kb
 
 static const struct wlr_render_pass_impl render_pass_impl;
+static bool shm_reported;
 
 static struct wlr_gles2_render_pass *get_render_pass(struct wlr_render_pass *wlr_pass) {
 	assert(wlr_pass->impl == &render_pass_impl);
@@ -48,6 +49,13 @@ static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 		return false;
 	}
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	// The frame was drawn into this buffer's own texture-backed FBO, so the read is
+	// pointed at it by name rather than left to whatever is bound: reading the default
+	// framebuffer in a surfaceless context returns zeros and reports no error.
+	glBindFramebuffer(GL_FRAMEBUFFER, buffer->fbo);
+	// And the frame's GL work has to be finished, not merely enqueued: with a driver
+	// that renders on another machine the pixels are not in the texture yet.
+	glFinish();
 	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	// The pool's format is the DRM fourcc: ARGB8888 and XRGB8888 are B,G,R,A in
 	// memory on a little-endian machine, while glReadPixels gave us R,G,B,A.
@@ -66,28 +74,34 @@ static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 			pixels + (size_t)y * (size_t)width * 4, (size_t)width * 4);
 	}
 
-	// Once a second, say what was written where: the buffer's own attributes, and
-	// whether the bytes in it are anything but zero. A frame that commits and reads
-	// back all zeros is a different fault from a frame that never arrives, and this
-	// line is the only way to tell them apart from a log.
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	static time_t last_report = 0;
-	static int reports = 0;
-	if (now.tv_sec != last_report) {
-		last_report = now.tv_sec;
-		reports++;
-		size_t non_zero = 0;
-		size_t total = (size_t)width * 4 * (size_t)height;
-		for (size_t i = 0; i < total; i++) {
-			if (pixels[i] != 0) {
-				non_zero++;
-			}
+	// One line per session, and only when asked for: the three pixels that say
+	// whether the frame is in the buffer at all. The first is the top-left corner,
+	// the middle is the centre, the last is the bottom-right of the image. If the
+	// first is all zero the other two are printed as well, which separates "nothing
+	// was drawn" from "the start of the buffer was not written".
+	if (!shm_reported && getenv("WLR_RENDERER_SHM_DEBUG") != NULL) {
+		shm_reported = true;
+		const char *fmt_name = "other";
+		switch (shm->format) {
+		case 0x34325241: fmt_name = "argb8888"; break;
+		case 0x34325258: fmt_name = "xrgb8888"; break;
+		case 0x34324241: fmt_name = "abgr8888"; break;
+		case 0x34324258: fmt_name = "xbgr8888"; break;
 		}
-		const uint8_t *row = dst;
-		wlr_log(WLR_INFO, "shm frame %dx%d stride %d offset %d fmt 0x%08x: %zu of %zu bytes non-zero, "
-			"first pixel %02x%02x%02x%02x", width, height, shm->stride, (int)shm->offset,
-			shm->format, non_zero, total, row[0], row[1], row[2], row[3]);
+		const uint8_t *first = dst;
+		const uint8_t *mid = dst + (size_t)(height / 2) * (size_t)shm->stride + (size_t)(width / 2) * 4;
+		const uint8_t *last = dst + (size_t)(height - 1) * (size_t)shm->stride + (size_t)(width - 1) * 4;
+		bool first_zero = first[0] == 0 && first[1] == 0 && first[2] == 0 && first[3] == 0;
+		if (first_zero) {
+			wlr_log(WLR_INFO, "shm frame: fmt %s %dx%d stride %d first %02x %02x %02x %02x "
+				"mid %02x %02x %02x %02x last %02x %02x %02x %02x (first pixel is all zero)",
+				fmt_name, width, height, shm->stride,
+				first[0], first[1], first[2], first[3],
+				mid[0], mid[1], mid[2], mid[3], last[0], last[1], last[2], last[3]);
+		} else {
+			wlr_log(WLR_INFO, "shm frame: fmt %s %dx%d stride %d first %02x %02x %02x %02x",
+				fmt_name, width, height, shm->stride, first[0], first[1], first[2], first[3]);
+		}
 	}
 
 	free(pixels);
