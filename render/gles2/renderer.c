@@ -129,6 +129,11 @@ GLuint gles2_buffer_get_fbo(struct wlr_gles2_buffer *buffer) {
 				buffer->buffer->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 			glBindTexture(GL_TEXTURE_2D, 0);
 		}
+		// One FBO per buffer, not one per call: this is reached for every frame.
+		if (buffer->fbo) {
+			glDeleteFramebuffers(1, &buffer->fbo);
+			buffer->fbo = 0;
+		}
 		glGenFramebuffers(1, &buffer->fbo);
 		glBindFramebuffer(GL_FRAMEBUFFER, buffer->fbo);
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,

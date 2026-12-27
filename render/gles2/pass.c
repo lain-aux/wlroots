@@ -49,11 +49,47 @@ static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 	}
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
 	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	// The pool's format is the DRM fourcc: ARGB8888 and XRGB8888 are B,G,R,A in
+	// memory on a little-endian machine, while glReadPixels gave us R,G,B,A.
+	bool swap_rb = shm->format == 0x34325241 /* AR24 */ || shm->format == 0x34325258 /* XR24 */ ||
+		shm->format == 0x34324241 /* AB24 */ || shm->format == 0x34324258 /* XB24 */;
+	if (swap_rb) {
+		for (size_t i = 0; i < (size_t)width * 4 * (size_t)height; i += 4) {
+			uint8_t r = pixels[i];
+			pixels[i] = pixels[i + 2];
+			pixels[i + 2] = r;
+		}
+	}
 	uint8_t *dst = (uint8_t *)map + shm->offset;
 	for (int y = 0; y < height; y++) {
 		memcpy(dst + (size_t)y * shm->stride,
 			pixels + (size_t)y * (size_t)width * 4, (size_t)width * 4);
 	}
+
+	// Once a second, say what was written where: the buffer's own attributes, and
+	// whether the bytes in it are anything but zero. A frame that commits and reads
+	// back all zeros is a different fault from a frame that never arrives, and this
+	// line is the only way to tell them apart from a log.
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	static time_t last_report = 0;
+	static int reports = 0;
+	if (now.tv_sec != last_report) {
+		last_report = now.tv_sec;
+		reports++;
+		size_t non_zero = 0;
+		size_t total = (size_t)width * 4 * (size_t)height;
+		for (size_t i = 0; i < total; i++) {
+			if (pixels[i] != 0) {
+				non_zero++;
+			}
+		}
+		const uint8_t *row = dst;
+		wlr_log(WLR_INFO, "shm frame %dx%d stride %d offset %d fmt 0x%08x: %zu of %zu bytes non-zero, "
+			"first pixel %02x%02x%02x%02x", width, height, shm->stride, (int)shm->offset,
+			shm->format, non_zero, total, row[0], row[1], row[2], row[3]);
+	}
+
 	free(pixels);
 	munmap(map, size);
 	return true;
