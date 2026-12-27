@@ -179,3 +179,14 @@ struct wlr_gles2_render_pass *begin_gles2_buffer_pass(struct wlr_gles2_buffer *b
 	struct wlr_drm_syncobj_timeline *signal_timeline, uint64_t signal_point);
 
 #endif
+
+/**
+ * Reads a shared-memory buffer's texture-backed FBO back into the buffer itself.
+ *
+ * Used when the buffer is committed to an output: a compositor that draws straight
+ * into the swapchain FBO never submits a render pass, so the pass-time readback
+ * never runs for it. Returns false when the mode is off or the buffer is not
+ * shared memory.
+ */
+bool wlr_gles2_renderer_readback_shm(struct wlr_renderer *renderer, struct wlr_buffer *buffer);
+bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer);

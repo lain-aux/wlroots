@@ -29,6 +29,33 @@
 static const struct wlr_renderer_impl renderer_impl;
 static const struct wlr_render_timer_impl render_timer_impl;
 
+static bool shm_output_mode(void);
+
+/**
+ * The readback at commit time, for compositors that draw into the swapchain FBO
+ * themselves instead of submitting a render pass.
+ */
+bool wlr_gles2_renderer_readback_shm(struct wlr_renderer *wlr_renderer, struct wlr_buffer *wlr_buffer) {
+	if (!shm_output_mode() || !wlr_renderer_is_gles2(wlr_renderer)) {
+		return false;
+	}
+	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
+	struct wlr_gles2_buffer *buffer = gles2_buffer_get_or_create(renderer, wlr_buffer);
+	if (buffer == NULL || !buffer->shm_backed || buffer->fbo == 0) {
+		return false;
+	}
+
+	struct wlr_egl_context prev_ctx = {0};
+	if (!wlr_egl_make_current(renderer->egl, &prev_ctx)) {
+		return false;
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, buffer->fbo);
+	bool ok = gles2_shm_read_back(buffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	wlr_egl_restore_context(&prev_ctx);
+	return ok;
+}
+
 bool wlr_renderer_is_gles2(struct wlr_renderer *wlr_renderer) {
 	return wlr_renderer->impl == &renderer_impl;
 }

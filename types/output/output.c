@@ -9,6 +9,7 @@
 #include <wlr/types/wlr_output_layer.h>
 #include <wlr/util/log.h>
 #include "types/wlr_output.h"
+#include "render/gles2.h"
 #include "util/env.h"
 #include "util/global.h"
 
@@ -811,6 +812,14 @@ bool wlr_output_commit_state(struct wlr_output *output,
 
 	if (!output_prepare_commit(output, &pending)) {
 		return false;
+	}
+
+	// A compositor that draws straight into the swapchain FBO never submits a
+	// render pass, so the pass-time readback never runs for it. The frame is in the
+	// buffer's texture at this point and the backend is about to hand the buffer
+	// over, so this is where it is copied into the shared memory itself.
+	if (pending.buffer != NULL) {
+		wlr_gles2_renderer_readback_shm(output->renderer, pending.buffer);
 	}
 
 	if (!output->impl->commit(output, &pending)) {

@@ -30,7 +30,7 @@ static struct wlr_gles2_render_pass *get_render_pass(struct wlr_render_pass *wlr
  * that renders on another machine there is a round trip here that a dma-buf
  * would not need. Correct first, faster later.
  */
-static bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
+bool gles2_shm_read_back(struct wlr_gles2_buffer *buffer) {
 	const struct wlr_shm_attributes *shm = &buffer->shm;
 	int width = shm->width, height = shm->height;
 	if (width <= 0 || height <= 0 || shm->stride < width * 4) {
